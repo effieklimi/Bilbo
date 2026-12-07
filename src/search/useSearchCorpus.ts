@@ -167,7 +167,7 @@ export function useSearchCorpus({
 
       logEvent("warn", "search.load", { outcome: "failed", errorCode: errorCode(cause), durationMs: Math.round(performance.now() - startedAt) }, operation);
       setDiaryWarning(
-        errorMessage(cause, "Diary entries could not be searched."),
+        errorMessage(cause, "Notes could not be searched."),
       );
       setDiaryLoading(false);
       return;
@@ -211,8 +211,8 @@ export function useSearchCorpus({
     setDiaryWarning(
       failedReads > 0
         ? failedReads === 1
-          ? "One diary entry could not be searched."
-          : `${failedReads} diary entries could not be searched.`
+          ? "One note could not be searched."
+          : `${failedReads} notes could not be searched.`
         : null,
     );
     setDiaryLoading(false);

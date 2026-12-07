@@ -16,6 +16,7 @@ export type MarkdownFile = {
   modifiedAt: Date | null;
   size: number;
   diaryDate: DiaryDate | null;
+  pinned?: boolean;
 };
 
 export function compareMarkdownFiles(
@@ -55,6 +56,7 @@ export function markdownFileDateParts(file: MarkdownFile) {
 }
 
 export function formatMarkdownFileDate(file: MarkdownFile) {
+  if (file.pinned) return pinnedNoteTitle(file);
   if (file.diaryDate) return formatLongDiaryDate(file.diaryDate.date);
 
   return new Intl.DateTimeFormat("en-US", {
@@ -65,6 +67,7 @@ export function formatMarkdownFileDate(file: MarkdownFile) {
 }
 
 export function markdownDateAliases(file: MarkdownFile) {
+  if (file.pinned) return [];
   const { year, month, day } = markdownFileDateParts(file);
   const aliases = [
     `${day}/${month}`,
@@ -99,7 +102,27 @@ export function dailyFileName(date: Date) {
   return `${date.getDate()}-${date.getMonth() + 1}-${date.getFullYear()}.md`;
 }
 
-export async function readMarkdownFiles(path: string, operation?: OperationContext) {
+export function pinnedNoteTitle(file: Pick<MarkdownFile, "name">) {
+  return file.name.replace(/\.(?:md|markdown)$/i, "");
+}
+
+export function pinnedNoteFileName(title: string) {
+  const trimmed = title.trim();
+  if (!trimmed || /[\/\\:<>"|?*\u0000-\u001f\u007f]/.test(trimmed) || /^\.+$/.test(trimmed)) {
+    throw new Error("Choose a title without slashes or special filename characters.");
+  }
+  if (new TextEncoder().encode(trimmed).length > 240) {
+    throw new Error("Please use a shorter title.");
+  }
+  return `${trimmed}.md`;
+}
+
+export function comparePinnedNotes(left: MarkdownFile, right: MarkdownFile) {
+  return (right.modifiedAt ?? right.createdAt).getTime() -
+    (left.modifiedAt ?? left.createdAt).getTime() || left.name.localeCompare(right.name);
+}
+
+export async function readMarkdownFiles(path: string, operation?: OperationContext, pinned = false): Promise<MarkdownFile[]> {
   const entries = await readDir(path);
   const markdownEntries = entries.filter(
     (entry) => entry.isFile && /\.(md|markdown)$/i.test(entry.name),
@@ -107,7 +130,7 @@ export async function readMarkdownFiles(path: string, operation?: OperationConte
   let firstStatErrorCode: string | undefined;
 
   const files = await Promise.all(
-    markdownEntries.map(async (entry) => {
+    markdownEntries.map(async (entry): Promise<MarkdownFile | null> => {
       const filePath = await join(path, entry.name);
 
       try {
@@ -119,7 +142,8 @@ export async function readMarkdownFiles(path: string, operation?: OperationConte
           createdAt: fileInfo.birthtime ?? fileInfo.mtime ?? new Date(),
           modifiedAt: fileInfo.mtime ?? null,
           size: fileInfo.size,
-          diaryDate: parseDiaryFileDate(entry.name),
+          diaryDate: pinned ? null : parseDiaryFileDate(entry.name),
+          pinned,
         };
       } catch (cause) {
         firstStatErrorCode ??= errorCode(cause);
@@ -134,5 +158,15 @@ export async function readMarkdownFiles(path: string, operation?: OperationConte
   }
   return files
     .filter((file): file is MarkdownFile => file !== null)
-    .sort(compareMarkdownFiles);
+    .sort(pinned ? comparePinnedNotes : compareMarkdownFiles);
+}
+
+/** Only the dedicated pinned directory is scanned; other subfolders are untouched. */
+export async function readWorkspaceFiles(path: string, operation?: OperationContext) {
+  const entries = await readDir(path);
+  const daily = await readMarkdownFiles(path, operation);
+  const pinned = entries.some((entry) => entry.isDirectory && entry.name === "pinned")
+    ? await readMarkdownFiles(await join(path, "pinned"), operation, true)
+    : [];
+  return [...daily, ...pinned];
 }

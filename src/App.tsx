@@ -23,7 +23,7 @@ import {
   tablePlugin,
   thematicBreakPlugin,
 } from "@mdxeditor/editor";
-import { isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { join } from "@tauri-apps/api/path";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -31,7 +31,10 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Archive, Pen, Search, Settings } from "lucide-react";
 import {
+  mkdir,
+  readDir,
   readTextFile,
+  rename,
   stat,
   watch,
   writeTextFile,
@@ -50,12 +53,16 @@ import {
 } from "./capture/references";
 import { useCaptureCollection } from "./capture/useCaptureCollection";
 import DiarySidebar from "./diary/DiarySidebar";
+import PinnedNotesPopover from "./diary/PinnedNotesPopover";
+import PinnedNoteTitle from "./diary/PinnedNoteTitle";
 import {
   compareMarkdownFiles,
   dailyFileName,
   formatMarkdownFileDate,
   markdownDateAliases,
-  readMarkdownFiles,
+  readWorkspaceFiles,
+  pinnedNoteFileName,
+  pinnedNoteTitle,
   type MarkdownFile,
 } from "./diary/files";
 import { useDiaryDocument } from "./diary/useDiaryDocument";
@@ -186,6 +193,10 @@ export default function App() {
   const { darkMode, themeId } = theme;
   const [loading, setLoading] = useState(true);
   const [choosingFolder, setChoosingFolder] = useState(false);
+  const [noteMutating, setNoteMutating] = useState(false);
+  const noteMutatingRef = useRef(false);
+  const noteRenamePromiseRef = useRef<Promise<boolean> | null>(null);
+  const fileMutationRevisionRef = useRef(0);
   const [captureArchiveEditing, setCaptureArchiveEditing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const editorRef = useRef<MDXEditorMethods>(null);
@@ -258,9 +269,9 @@ export default function App() {
   const todayFileName = dailyFileName(today);
   const todayDateKey = parseDiaryFileDate(todayFileName)?.dateKey;
   const hasTodayFile = files.some(
-    (file) =>
+    (file) => !file.pinned && (
       file.name.toLowerCase() === todayFileName ||
-      (file.diaryDate !== null && file.diaryDate.dateKey === todayDateKey),
+      (file.diaryDate !== null && file.diaryDate.dateKey === todayDateKey)),
   );
   const diaryTargets = useMemo(() => {
     const targets = new Map<string, DiaryDate>();
@@ -278,7 +289,7 @@ export default function App() {
     [content],
   );
   const searchNote = useMemo<SearchNoteContext | null>(
-    () => activeView === "diary" && !loading && selectedFile?.diaryDate
+    () => activeView === "diary" && !loading && selectedFile
       ? {
           path: selectedFile.path,
           label: formatMarkdownFileDate(selectedFile),
@@ -294,7 +305,7 @@ export default function App() {
         fileName: file.name,
         dateLabel: formatMarkdownFileDate(file),
         dateAliases: markdownDateAliases(file),
-        fileNameAliases: file.diaryDate
+        fileNameAliases: file.diaryDate || file.pinned
           ? [file.name.replace(/\.(?:md|markdown)$/i, "")]
           : [],
         modifiedAt: file.modifiedAt?.getTime() ?? file.createdAt.getTime(),
@@ -320,7 +331,7 @@ export default function App() {
 
   const showSearch = useCallback((query = "") => {
     // Complete a queued insertion before accepting another palette session.
-    if (onboardingOpenRef.current || pendingNoteCaptureActionRef.current || updateInstallingRef.current) return;
+    if (onboardingOpenRef.current || pendingNoteCaptureActionRef.current || updateInstallingRef.current || noteMutatingRef.current) return;
     if (!searchOpenRef.current) {
       paletteSelection.save();
       searchOriginElementRef.current = document.activeElement instanceof HTMLElement
@@ -358,7 +369,8 @@ export default function App() {
     let stage = "list";
     logEvent("info", "workspace.open", { phase: "started", trigger, workspaceId }, operation);
     try {
-      const markdownFiles = await readMarkdownFiles(path, operation);
+      await invoke("prepare_pinned_notes", { workspacePath: path });
+      const markdownFiles = await readWorkspaceFiles(path, operation);
       const latestFile =
         markdownFiles.find((file) => file.diaryDate !== null) ??
         markdownFiles[0] ??
@@ -435,10 +447,12 @@ export default function App() {
     const workspaceId = privateAlias("workspace", workspacePath);
 
     async function refreshFiles(operation: OperationContext) {
+      if (noteMutatingRef.current) return;
       const generation = ++refreshGeneration;
+      const mutationRevision = fileMutationRevisionRef.current;
       const startedAt = performance.now();
-      const nextFiles = await readMarkdownFiles(workspacePath!, operation);
-      if (disposed || generation !== refreshGeneration) return;
+      const nextFiles = await readWorkspaceFiles(workspacePath!, operation);
+      if (disposed || generation !== refreshGeneration || mutationRevision !== fileMutationRevisionRef.current || noteMutatingRef.current) return;
 
       filesRef.current = nextFiles;
       setFiles(nextFiles);
@@ -490,7 +504,7 @@ export default function App() {
           }
         });
       },
-      { recursive: false, delayMs: 150 },
+      { recursive: true, delayMs: 150 },
     )
       .then((unwatch) => {
         if (disposed) {
@@ -546,7 +560,7 @@ export default function App() {
 
   useCaptureReveal({
     active: activeView === "diary",
-    selectedDateKey: selectedFile?.diaryDate?.dateKey ?? null,
+    selectedDateKey: selectedFile ? selectedFile.diaryDate?.dateKey ?? selectedFile.path : null,
     captureIds: currentMarkdownAnalysis.captureIds,
     request: diaryCaptureRevealRequest,
     setRequest: setDiaryCaptureRevealRequest,
@@ -665,7 +679,7 @@ export default function App() {
   }, [shortcuts.zoomIn, shortcuts.zoomOut]);
 
   async function chooseWorkspace() {
-    if (loading || choosingFolder) return;
+    if (loading || choosingFolder || !(await waitForNoteRename())) return;
 
     setChoosingFolder(true);
     setError(null);
@@ -716,6 +730,7 @@ export default function App() {
   }
 
   async function selectFile(file: MarkdownFile, source = "sidebar") {
+    if (!(await waitForNoteRename())) return false;
     const operation = createOperation();
     const startedAt = performance.now();
     const noteId = privateAlias("note", file.path);
@@ -812,7 +827,7 @@ export default function App() {
   }
 
   async function createFile() {
-    if (!workspacePath) return;
+    if (!workspacePath || !(await waitForNoteRename())) return;
 
     setError(null);
     const operation = createOperation();
@@ -857,6 +872,96 @@ export default function App() {
     }
   }
 
+  async function createPinnedNote() {
+    if (!workspacePath || !(await waitForNoteRename())) return false;
+    noteMutatingRef.current = true;
+    fileMutationRevisionRef.current += 1;
+    setNoteMutating(true);
+    setError(null);
+    fileSelectionSequenceRef.current += 1;
+    try {
+      if (!(await flushPendingSave("pinned_create"))) return false;
+      await invoke("prepare_pinned_notes", { workspacePath });
+      const directory = await join(workspacePath, "pinned");
+      await mkdir(directory, { recursive: true });
+      const entries = await readDir(directory);
+      const names = new Set(entries.map((entry) => entry.name.normalize("NFC").toLowerCase()));
+      let title = "Untitled";
+      for (let suffix = 2; names.has(pinnedNoteFileName(title).normalize("NFC").toLowerCase()); suffix += 1) {
+        title = `Untitled ${suffix}`;
+      }
+      const name = pinnedNoteFileName(title);
+      const path = await join(directory, name);
+      // Exclusive creation protects existing notes even if another process adds one now.
+      await writeTextFile(path, "", { createNew: true });
+      const file: MarkdownFile = {
+        name, path, createdAt: new Date(), modifiedAt: new Date(), size: 0,
+        diaryDate: null, pinned: true,
+      };
+      const next = [...filesRef.current.filter((item) => item.path !== path), file].sort(compareMarkdownFiles);
+      filesRef.current = next;
+      setFiles(next);
+      loadDiaryDocument(file);
+      setActiveView("diary");
+      return true;
+    } catch (cause) {
+      setError(errorMessage(cause, "The pinned note could not be created."));
+      return false;
+    } finally {
+      noteMutatingRef.current = false;
+      setNoteMutating(false);
+    }
+  }
+
+  async function waitForNoteRename() {
+    if (!noteMutatingRef.current) return true;
+    return noteRenamePromiseRef.current ? await noteRenamePromiseRef.current : false;
+  }
+
+  function renamePinnedNote(title: string) {
+    const task = performPinnedNoteRename(title);
+    noteRenamePromiseRef.current = task;
+    void task.then(() => {
+      if (noteRenamePromiseRef.current === task) noteRenamePromiseRef.current = null;
+    });
+    return task;
+  }
+
+  async function performPinnedNoteRename(title: string) {
+    const file = selectedFileRef.current;
+    if (!workspacePath || !file?.pinned || noteMutatingRef.current) return false;
+    noteMutatingRef.current = true;
+    fileMutationRevisionRef.current += 1;
+    setNoteMutating(true);
+    setError(null);
+    fileSelectionSequenceRef.current += 1;
+    try {
+      const name = pinnedNoteFileName(title);
+      if (name === file.name) return true;
+      if (!(await flushPendingSave("pinned_rename"))) return false;
+      const directory = await join(workspacePath, "pinned");
+      const entries = await readDir(directory);
+      if (entries.some((entry) => entry.name !== file.name && entry.name.normalize("NFC").toLowerCase() === name.normalize("NFC").toLowerCase())) {
+        throw new Error("A note with that title already exists. Choose another title.");
+      }
+      const path = await join(directory, name);
+      await rename(file.path, path);
+      const renamed: MarkdownFile = { ...file, name, path, modifiedAt: new Date() };
+      const next = filesRef.current.map((item) => item.path === file.path ? renamed : item);
+      filesRef.current = next;
+      setFiles(next);
+      loadDiaryDocument(renamed, contentRef.current);
+      setInvalidatedSearchPaths([file.path, path]);
+      return true;
+    } catch (cause) {
+      setError(errorMessage(cause, "The note title could not be changed."));
+      return false;
+    } finally {
+      noteMutatingRef.current = false;
+      setNoteMutating(false);
+    }
+  }
+
   function pasteIntoEditor(event: ClipboardEvent<HTMLDivElement>) {
     const pastedText = event.clipboardData.getData("text/plain");
 
@@ -872,7 +977,6 @@ export default function App() {
     if (
       activeViewRef.current !== "diary" ||
       file?.path !== notePath ||
-      !file.diaryDate ||
       !editorRef.current
     ) {
       throw new Error("That note is no longer open. Open it and try again.");
@@ -948,7 +1052,7 @@ export default function App() {
           diaryCaptureRevealSequenceRef.current += 1;
           setDiaryCaptureRevealRequest({
             captureId: action.captureId,
-            dateKey: file.diaryDate!.dateKey,
+            dateKey: file.diaryDate?.dateKey ?? file.path,
             requestId: diaryCaptureRevealSequenceRef.current,
             operation: action.operation,
           });
@@ -1034,6 +1138,16 @@ export default function App() {
   }
 
   async function navigateToView(view: AppView) {
+    if (!(await waitForNoteRename())) return;
+    if (view === "diary" && selectedFileRef.current?.pinned) {
+      const daily = filesRef.current.find((file) => !file.pinned);
+      if (daily) {
+        if (!(await selectFile(daily, "diary_navigation"))) return;
+      } else {
+        if (!(await flushPendingSave("view_diary"))) return;
+        loadDiaryDocument(null);
+      }
+    }
     if (activeView === view) return;
 
     if (
@@ -1073,16 +1187,28 @@ export default function App() {
               type="button"
               aria-label="Diary"
               title="Diary"
-              aria-current={activeView === "diary" ? "page" : undefined}
+              aria-current={activeView === "diary" && !selectedFile?.pinned ? "page" : undefined}
               onClick={() => void navigateToView("diary")}
               className={`grid size-7 place-items-center rounded-lg transition-colors ${
-                activeView === "diary"
+                activeView === "diary" && !selectedFile?.pinned
                   ? "bg-primary/10 text-primary/75"
                   : "text-primary/40 hover:bg-primary/5 hover:text-primary/65"
               }`}
             >
               <Pen aria-hidden="true" className="size-4" strokeWidth={1.6} />
             </button>
+            <PinnedNotesPopover
+              files={files}
+              error={error}
+              selectedPath={activeView === "diary" ? selectedFile?.path ?? null : null}
+              disabled={loading || choosingFolder || !workspacePath}
+              onCreate={createPinnedNote}
+              onSelect={async (file) => {
+                if (!(await selectFile(file, "pinned_panel"))) return false;
+                setActiveView("diary");
+                return true;
+              }}
+            />
             <button
               type="button"
               aria-label="Captures"
@@ -1114,7 +1240,7 @@ export default function App() {
           </nav>
           <button
             type="button"
-            aria-label="Search diary and captures"
+            aria-label="Search notes and captures"
             title={`Search (${formatShortcut(shortcuts.search)})`}
             onClick={() => showSearch()}
             className="grid size-7 place-items-center rounded-lg text-primary/40 transition-colors hover:bg-primary/5 hover:text-primary/65"
@@ -1201,11 +1327,11 @@ export default function App() {
                 ref={diaryScrollRef}
                 aria-busy={
                   diaryCaptureRevealRequest?.dateKey ===
-                  selectedFile.diaryDate?.dateKey
+                  (selectedFile.diaryDate?.dateKey ?? selectedFile.path)
                 }
                 style={
                   diaryCaptureRevealRequest?.dateKey ===
-                  selectedFile.diaryDate?.dateKey
+                  (selectedFile.diaryDate?.dateKey ?? selectedFile.path)
                     ? { visibility: "hidden" }
                     : undefined
                 }
@@ -1213,9 +1339,17 @@ export default function App() {
               >
                 <div className="diary-document-inset flex min-h-full w-full flex-col pt-[var(--diary-content-top)] pb-4">
                   <div className="flex shrink-0 items-baseline justify-between gap-4">
-                    <span className="diary-entry-date diary-page-title block truncate text-foreground/80">
-                      {formatMarkdownFileDate(selectedFile)}
-                    </span>
+                    {selectedFile.pinned ? (
+                      <PinnedNoteTitle
+                        key={`${selectedFile.path}:${selectedFile.name}`}
+                        title={pinnedNoteTitle(selectedFile)}
+                        onRename={renamePinnedNote}
+                      />
+                    ) : (
+                      <span className="diary-entry-date diary-page-title block truncate text-foreground/80">
+                        {formatMarkdownFileDate(selectedFile)}
+                      </span>
+                    )}
                   </div>
                   <div
                     className="mt-6 flex flex-1"
@@ -1226,6 +1360,7 @@ export default function App() {
                       key={selectedFile.path}
                       ref={editorRef}
                       markdown={content}
+                      readOnly={noteMutating}
                       onChange={changeEditorContent}
                       onBlur={() => void flushPendingSave("blur")}
                       onError={({ error: editorError }) => {
@@ -1261,9 +1396,9 @@ export default function App() {
           </main>
 
           <DiarySidebar
-            files={files}
+            files={files.filter((file) => !file.pinned)}
             selectedPath={selectedFile?.path ?? null}
-            canCreateToday={!hasTodayFile}
+            canCreateToday={!hasTodayFile && !noteMutating}
             onCreate={() => void createFile()}
             onSelect={(file) => void selectFile(file)}
           />
@@ -1275,7 +1410,7 @@ export default function App() {
         beforeInstall={flushPendingSave}
         onCheckStatusChange={setUpdateCheckStatus}
         onBusyChange={(busy) => { updateInstallingRef.current = busy; }}
-        blockedReason={captureArchiveEditing
+        blockedReason={noteMutating ? "Wait for the note to finish updating." : captureArchiveEditing
           ? "Save or cancel your capture edit before updating."
           : loading || choosingFolder ? "Wait for the diary folder to finish opening." : null}
       />

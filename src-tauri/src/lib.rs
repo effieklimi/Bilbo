@@ -1,6 +1,7 @@
 mod capture;
 mod diagnostics;
 mod launch_at_login;
+mod workspace;
 
 use tauri::Manager;
 use tauri_plugin_global_shortcut::ShortcutState;
@@ -69,6 +70,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            workspace::prepare_pinned_notes,
             capture::get_capture_draft,
             capture::update_capture_draft,
             capture::save_capture,

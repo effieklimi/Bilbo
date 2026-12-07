@@ -20,6 +20,8 @@
     "updater:allow-download-and-install",
     "process:allow-restart",
     "fs:allow-read-dir",
+    "fs:allow-mkdir",
+    "fs:allow-rename",
     "fs:allow-read-text-file",
     "fs:allow-stat",
     "fs:allow-unwatch",

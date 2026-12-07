@@ -129,3 +129,20 @@ test("a failed blur save does not claim that blur was blocked", () => {
   expect(result.events.some((event: any) => event.event === "note.save.finished" && event.fields.outcome === "failed")).toBe(true);
   expect(result.events.some((event: any) => event.event === "note.action_blocked")).toBe(false);
 });
+
+test("undated pinned notes flush through the same save queue without date indexing", () => {
+  const result = runScenario(`
+    await document.flushPendingSave("note_open");
+    writes.length = 0;
+    replacements.length = 0;
+    document.load({ path: "pinned/Ideas.md", diaryDate: null, pinned: true }, "initial idea");
+    document.changeEditorContent("Updated idea #ideas", false);
+    const saved = await document.flushPendingSave("note_open");
+    document.load({ path: "daily.md", diaryDate: {dateKey: "2026-01-02"} }, "daily");
+    console.log(JSON.stringify({saved, writes, replacementCount:replacements.length, pending:document.hasPendingSave()}));
+  `);
+  expect(result.saved).toBe(true);
+  expect(result.writes).toEqual([{ path: "pinned/Ideas.md", snapshot: "Updated idea #ideas" }]);
+  expect(result.replacementCount).toBe(0);
+  expect(result.pending).toBe(false);
+});

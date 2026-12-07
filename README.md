@@ -8,6 +8,10 @@ It's a very minimalistic, lightweight macOS app that offers:
 
 - **Daily notes.** Write in a Markdown editor with headings, lists, quotes, code
   blocks, and editable tables. Changes save automatically.
+- **Pinned notes.** Open the pin in the top menu for a searchable list of undated
+  notes, sorted by most recently edited. Use **+** to create one and edit its title
+  above the editor. Notes save automatically as Markdown in your diary folder’s
+  `pinned` subfolder and appear in global search.
 - **Quick captures.** Press `⌥C` while Bilbo is running to capture selected text
   from another app. Add a thought, then save it with `⌘Enter`. Source details are
   included when the app you're capturing from makes them available.

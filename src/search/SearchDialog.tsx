@@ -277,7 +277,7 @@ export default function SearchDialog({
     : activeCommand || activeResult ? `${listId}-option-${activeIndex}` : undefined;
   const title = scope
     ? scope.mode === "add-capture" ? `Add capture to ${scope.noteLabel}` : `Captures in ${scope.noteLabel}`
-    : "Search diary and captures";
+    : "Search notes and captures";
 
   useEffect(() => {
     actionEpoch.current += 1;
@@ -469,8 +469,8 @@ export default function SearchDialog({
               ? "Search captures by text or hashtag. Press Enter to add a capture at your saved cursor position."
               : scope ? "Search captures already added to this note. Press Enter to show a capture in the note."
               : currentNote
-                ? "Search all diary entries and saved captures, or choose an action for this note."
-                : "Search all diary entries and saved captures."}
+                ? "Search all notes and saved captures, or choose an action for this note."
+                : "Search all notes and saved captures."}
           </Dialog.Description>
           {scope ? (
             <div className="flex shrink-0 items-center gap-2 px-3.5 pt-3 pb-0.5">
@@ -494,7 +494,7 @@ export default function SearchDialog({
               value={query}
               role="combobox"
               aria-autocomplete="list"
-              aria-label={scope ? "Search captures" : "Search diary and captures"}
+              aria-label={scope ? "Search captures" : "Search notes and captures"}
               aria-expanded={open}
               aria-controls={listId}
               aria-activedescendant={activeOptionId}
@@ -502,7 +502,7 @@ export default function SearchDialog({
               autoCorrect="off"
               spellCheck={false}
               readOnly={busy}
-              placeholder={scope ? "Search captures or type # for tags" : "Search diary and captures"}
+              placeholder={scope ? "Search captures or type # for tags" : "Search notes and captures"}
               onChange={(event) => {
                 setQuery(event.currentTarget.value);
                 setActiveIndex(-1);
@@ -586,8 +586,8 @@ export default function SearchDialog({
                   </section>
                 ) : null}
                 {diaryResults.length > 0 ? (
-                  <section role="group" aria-label="Diary" className={commands.length > 0 ? "mt-2" : ""}>
-                    <h3 className="diary-group-label px-2 pt-1 pb-1 text-muted-foreground">Diary</h3>
+                  <section role="group" aria-label="Notes" className={commands.length > 0 ? "mt-2" : ""}>
+                    <h3 className="diary-group-label px-2 pt-1 pb-1 text-muted-foreground">Notes</h3>
                     <div role="presentation" className="space-y-0.5">{diaryResults.map(renderResult)}</div>
                   </section>
                 ) : null}
@@ -607,9 +607,9 @@ export default function SearchDialog({
                 ) : null}
               </>
             )}
-            {!scope && diaryLoading ? <p role="status" className="diary-meta-text px-2 pt-2 text-muted-foreground">Loading diary entries…</p> : null}
+            {!scope && diaryLoading ? <p role="status" className="diary-meta-text px-2 pt-2 text-muted-foreground">Loading notes…</p> : null}
             {captureLoading ? <p role="status" className="diary-meta-text px-2 pt-2 text-muted-foreground">Loading captures…</p> : null}
-            {!scope && diaryWarning ? <p className="diary-meta-text px-2 pt-2 text-muted-foreground">Diary: {diaryWarning}</p> : null}
+            {!scope && diaryWarning ? <p className="diary-meta-text px-2 pt-2 text-muted-foreground">Notes: {diaryWarning}</p> : null}
             {captureWarning ? <p className="diary-meta-text px-2 pt-2 text-muted-foreground">Captures: {captureWarning}</p> : null}
             {navigationError ? <p role="alert" className="diary-meta-text px-2 pt-2 text-destructive">{navigationError}</p> : null}
           </div>
